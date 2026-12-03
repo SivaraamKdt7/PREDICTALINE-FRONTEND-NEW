@@ -1,21 +1,58 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Canvas, useThree, type ThreeEvent } from '@react-three/fiber';
-import { Clone, OrbitControls, TransformControls, useGLTF } from '@react-three/drei';
+import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
+import { Clone, Html, Line, OrbitControls, TransformControls, useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import type { UploadedModel } from './modelService';
+import { useQuery } from '@tanstack/react-query';
+import { byId } from '../../data';
+import { twinApi, twinDisplayValue, useTwinState, type TwinState } from '../../api/twinState';
+import type { MeshLabel, UploadedModel } from './modelService';
 
 type Tool = 'select'|'rotate'|'scale';
 type SceneOptions = { preset:'Custom'|'Factory'|'Grass'|'Studio';camera:'Perspective'|'Orthographic';background:string;floorColor:string;exposure:number;ambient:number;keyLight:number;fillLight:number;lightColor:string;grid:boolean;axes:boolean;shadows:boolean;orbit:boolean };
-type Props = { models:UploadedModel[]; selectedIds:string[]; tool:Tool; sceneOptions:SceneOptions; onSelect:(id:string,additive:boolean)=>void; onClear:()=>void; onTransform:(changes:{id:string;position:[number,number,number];rotation:[number,number,number];scale:[number,number,number]}[])=>void; onMeshClick:(modelId:string,name:string)=>void };
+type Props = { models:UploadedModel[]; selectedIds:string[]; tool:Tool; sceneOptions:SceneOptions; showLabels:boolean; onSelect:(id:string,additive:boolean)=>void; onClear:()=>void; onTransform:(changes:{id:string;position:[number,number,number];rotation:[number,number,number];scale:[number,number,number]}[])=>void; onMeshClick:(modelId:string,meshPath:string,name:string)=>void };
 const NORMALIZED_SIZE=2.5;
+const EMPTY_LABELS:MeshLabel[]=[];
 const radians=(v:number)=>THREE.MathUtils.degToRad(v);
 const degrees=(v:number)=>Math.round(THREE.MathUtils.radToDeg(v)*100)/100;
+const meshPath=(mesh:THREE.Object3D,root:THREE.Object3D)=>{const parts:number[]=[];let node:THREE.Object3D|null=mesh;while(node&&node!==root){const parent:THREE.Object3D|null=node.parent;if(!parent)return '';parts.unshift(parent.children.indexOf(node));node=parent}return node===root?parts.join('/'):''};
+function MeshLabels({root,labels,assetId,state}:{root:React.RefObject<THREE.Group|null>;labels:MeshLabel[];assetId:string;state:TwinState|null}){
+  const camera=useThree(s=>s.camera);
+  const assetName=byId(assetId)?.name||assetId;
+  const definition=useQuery({queryKey:['twin-definition',assetId],queryFn:()=>twinApi.definition(assetId),enabled:!!assetId&&labels.length>0,staleTime:60_000});
+  const [anchors,setAnchors]=useState<Record<string,{start:[number,number,number];end:[number,number,number]}>>({});
+  useEffect(()=>{const group=root.current;if(!group||!labels.length){setAnchors({});return}group.updateWorldMatrix(true,true);const next:typeof anchors={};
+    const modelBox=new THREE.Box3().setFromObject(group.children[0]);
+    for(const [index,label] of labels.entries()){
+      let node:THREE.Object3D|undefined=group;
+      for(const part of label.meshPath.split('/'))node=node?.children[Number(part)];
+      if(!(node instanceof THREE.Mesh))continue;
+      const box=new THREE.Box3().setFromObject(node);if(box.isEmpty())continue;
+      const center=box.getCenter(new THREE.Vector3());
+      const direction=center.clone().sub(camera.position).normalize();
+      const hits=new THREE.Raycaster(camera.position,direction,0,camera.position.distanceTo(center)+box.getSize(new THREE.Vector3()).length()).intersectObject(node,false);
+      const surface=hits[0]?.point||center;
+      const start=group.worldToLocal(surface.clone());
+      const height=Math.max(surface.y+.68,modelBox.max.y+.56)+Math.floor(index/3)*.18;
+      const horizontal=(index%3-1)*.38;
+      const end=group.worldToLocal(new THREE.Vector3(surface.x+horizontal,height,surface.z));
+      next[label.id]={start:start.toArray() as [number,number,number],end:end.toArray() as [number,number,number]};
+    }
+    setAnchors(next);
+  },[root,labels,camera]);
+  if(!assetId)return null;
+  return <>{labels.map(label=>{const anchor=anchors[label.id];if(!anchor)return null;const entry=state?.[label.propertyKey];const title=label.kind==='property'?definition.data?.properties.find(item=>item.key===label.propertyKey)?.name:definition.data?.sensors.find(item=>item.measurement_key===label.propertyKey)?.measurement_key;const value=twinDisplayValue(entry);const alertValue=label.alertPropertyKey?state?.[label.alertPropertyKey]?.value:entry?.value;const active=alertValue===true||alertValue==='alert';const alertColor=label.alertColor||'#ff914e';return <group key={label.id}><Line points={[anchor.start,anchor.end]} color={active?alertColor:'#79ebba'} lineWidth={1} transparent opacity={.82} raycast={()=>{}}/><group position={anchor.start}><mesh raycast={()=>{}}><sphereGeometry args={[.11,14,14]}/><meshBasicMaterial color={active?alertColor:'#54e5ad'} transparent opacity={.13} depthWrite={false} depthTest={false} blending={THREE.AdditiveBlending}/></mesh><mesh raycast={()=>{}}><sphereGeometry args={[.055,12,12]}/><meshBasicMaterial color={active?alertColor:'#88ffd0'} transparent opacity={.32} depthWrite={false} depthTest={false} blending={THREE.AdditiveBlending}/></mesh><mesh raycast={()=>{}}><sphereGeometry args={[.022,10,10]}/><meshBasicMaterial color={active?alertColor:'#d8ffed'} depthTest={false}/></mesh></group><Html position={anchor.end} center distanceFactor={3.5} style={{pointerEvents:'none'}}><div className={'twin-mesh-label'+(active?' alert':'')+(active&&label.alertPulse?' pulsing':'')} style={active?{'--label-alert-color':alertColor} as React.CSSProperties:undefined} title={`${assetName} · ${title||label.propertyKey}: ${value}`}><div className="twin-label-heading"><span className="twin-label-symbol" aria-hidden="true">{label.kind==='measurement'?'◉':'◆'}</span><b>{title||label.propertyKey}</b></div><span key={String(entry?.value)} className="twin-label-value">{value}</span></div></Html></group>})}</>;
+}
 
-function ModelObject({model,origin,selected,onReady,onMeshClick,onDragStart}:{model:UploadedModel;origin:[number,number,number];selected:boolean;onReady:(id:string)=>void;onMeshClick:(id:string,name:string,additive:boolean)=>void;onDragStart:(id:string,event:ThreeEvent<PointerEvent>)=>void}) {
+function ModelObject({model,origin,selected,showLabels,onReady,onMeshClick,onDragStart}:{model:UploadedModel;origin:[number,number,number];selected:boolean;showLabels:boolean;onReady:(id:string)=>void;onMeshClick:(id:string,path:string,name:string,additive:boolean)=>void;onDragStart:(id:string,event:ThreeEvent<PointerEvent>)=>void}) {
   const gltf=useGLTF(model.modelUrl);
+  const linkedAsset=model.assetId;
+  const linkedAssetName=byId(linkedAsset)?.name||model.name;
+  const {state:twinState}=useTwinState(linkedAsset,!!linkedAsset);
+  const triggered=(key:string)=>{const value=twinState?.[key]?.value;return value===true||value==='alert'};
+  const activeEffects=[...(model.alertEffects||[]).filter(effect=>triggered(effect.propertyKey)),...(model.labels||[]).filter(label=>label.alertPropertyKey&&triggered(label.alertPropertyKey)).map(label=>({meshPath:label.meshPath,color:label.alertColor||'#ff914e',pulse:label.alertPulse??false}))];
   const root=useRef<THREE.Group>(null);
-  const hovered=useRef<THREE.Mesh|null>(null);
+  const [hoveredMesh,setHoveredMesh]=useState<THREE.Mesh|null>(null);
   const records=useRef(new Map<THREE.Mesh,THREE.Material|THREE.Material[]>());
   const normalization=useMemo(()=>{
     const box=new THREE.Box3().setFromObject(gltf.scene);
@@ -24,12 +61,6 @@ function ModelObject({model,origin,selected,onReady,onMeshClick,onDragStart}:{mo
     const scale=NORMALIZED_SIZE/Math.max(size.x,size.y,size.z,0.001);
     return {scale,offset:[-center.x*scale,-center.y*scale,-center.z*scale] as [number,number,number],size:[Math.max(size.x*scale*1.05,.08),Math.max(size.y*scale*1.05,.08),Math.max(size.z*scale*1.05,.08)] as [number,number,number]};
   },[gltf.scene]);
-  const clearHover=useCallback(()=>{
-    const mesh=hovered.current;if(!mesh)return;
-    const mats=Array.isArray(mesh.material)?mesh.material:[mesh.material];
-    mats.forEach(mat=>{if(mat instanceof THREE.MeshStandardMaterial&&mat.userData.originalEmissive instanceof THREE.Color)mat.emissive.copy(mat.userData.originalEmissive)});
-    hovered.current=null;
-  },[]);
   useLayoutEffect(()=>{
     const group=root.current;if(!group)return;
     group.traverse(child=>{
@@ -40,16 +71,27 @@ function ModelObject({model,origin,selected,onReady,onMeshClick,onDragStart}:{mo
       records.current.set(child,original);
     });
     onReady(model.id);
-    return ()=>{clearHover();records.current.forEach((original,mesh)=>{const cloned=Array.isArray(mesh.material)?mesh.material:[mesh.material];mesh.material=original;cloned.forEach(m=>m.dispose())});records.current.clear()};
-  },[gltf.scene,model.id,onReady,clearHover]);
+    return ()=>{records.current.forEach((original,mesh)=>{const cloned=Array.isArray(mesh.material)?mesh.material:[mesh.material];mesh.material=original;cloned.forEach(m=>m.dispose())});records.current.clear()};
+  },[gltf.scene,model.id,onReady]);
   useEffect(()=>{root.current?.traverse(child=>{if(!(child instanceof THREE.Mesh))return;child.castShadow=model.castShadow;child.receiveShadow=model.receiveShadow;const materials=Array.isArray(child.material)?child.material:[child.material];materials.forEach(mat=>{if('wireframe' in mat)(mat as THREE.MeshStandardMaterial).wireframe=model.wireframe})})},[model.castShadow,model.receiveShadow,model.wireframe]);
+  useEffect(()=>{const group=root.current;if(!group)return;const effects=new Map<string,(typeof activeEffects)[number]>();activeEffects.forEach(effect=>effects.set(effect.meshPath,effect));group.traverse(child=>{if(!(child instanceof THREE.Mesh))return;const effect=effects.get(meshPath(child,group));const materials=Array.isArray(child.material)?child.material:[child.material];materials.forEach(mat=>{if(!(mat instanceof THREE.MeshStandardMaterial))return;const original=mat.userData.originalEmissive as THREE.Color|undefined;mat.emissive.copy(original||new THREE.Color('#000000'));if(effect)mat.emissive.set(effect.color);mat.emissiveIntensity=effect?(effect.pulse?.45:.8):1})})},[twinState,model.alertEffects,model.labels,gltf.scene]);
+  useFrame(({clock})=>{const group=root.current;if(!group)return;for(const effect of activeEffects){if(!effect.pulse)continue;let node:THREE.Object3D|undefined=group;for(const part of effect.meshPath.split('/'))node=node?.children[Number(part)];if(!(node instanceof THREE.Mesh))continue;const materials=Array.isArray(node.material)?node.material:[node.material];const intensity=.38+.25*(1+Math.sin(clock.elapsedTime*3.5))*.5;materials.forEach(mat=>{if(mat instanceof THREE.MeshStandardMaterial)mat.emissiveIntensity=intensity})}});
+  useEffect(()=>{
+    if(!hoveredMesh||selected)return;
+    const materials=(Array.isArray(hoveredMesh.material)?hoveredMesh.material:[hoveredMesh.material]).filter((material):material is THREE.MeshStandardMaterial=>material instanceof THREE.MeshStandardMaterial);
+    const previous=materials.map(material=>({color:material.emissive.clone(),intensity:material.emissiveIntensity}));
+    materials.forEach(material=>{material.emissive.set('#ffaa00');material.emissiveIntensity=.5});
+    return()=>materials.forEach((material,index)=>{material.emissive.copy(previous[index].color);material.emissiveIntensity=previous[index].intensity});
+  },[hoveredMesh,selected]);
   const position:[number,number,number]=[model.position[0]-origin[0],model.position[1]-origin[1],model.position[2]-origin[2]];
   return <group ref={root} name={model.name} userData={{uploadedModelRoot:true,modelId:model.id}} position={position} rotation={model.rotation.map(radians) as [number,number,number]} scale={model.scale} visible={model.visible}
     onPointerDown={(event:ThreeEvent<PointerEvent>)=>onDragStart(model.id,event)}
-    onPointerOver={(event:ThreeEvent<PointerEvent>)=>{event.stopPropagation();const mesh=event.object;if(!(mesh instanceof THREE.Mesh)||hovered.current===mesh)return;clearHover();(Array.isArray(mesh.material)?mesh.material:[mesh.material]).forEach(mat=>{if(mat instanceof THREE.MeshStandardMaterial){mat.emissive.set('#ffaa00');mat.emissiveIntensity=.5}});hovered.current=mesh}}
-    onPointerOut={(event:ThreeEvent<PointerEvent>)=>{event.stopPropagation();clearHover()}}
-    onClick={(event:ThreeEvent<MouseEvent>)=>{event.stopPropagation();const mesh=event.object;onMeshClick(model.id,mesh instanceof THREE.Mesh?(mesh.name||model.name):model.name,event.nativeEvent.shiftKey||event.nativeEvent.ctrlKey||event.nativeEvent.metaKey);if(mesh instanceof THREE.Mesh){console.log('Clicked mesh',{name:mesh.name,uuid:mesh.uuid,materialNames:(Array.isArray(mesh.material)?mesh.material:[mesh.material]).map(m=>m.name),componentName:model.componentName,position:mesh.position.toArray()})}}}>
+    onPointerOver={(event:ThreeEvent<PointerEvent>)=>{event.stopPropagation();if(event.object instanceof THREE.Mesh)setHoveredMesh(event.object)}}
+    onPointerOut={(event:ThreeEvent<PointerEvent>)=>{event.stopPropagation();setHoveredMesh(null)}}
+    onClick={(event:ThreeEvent<MouseEvent>)=>{event.stopPropagation();setHoveredMesh(null);const mesh=event.object;onMeshClick(model.id,root.current?meshPath(mesh,root.current):'',mesh instanceof THREE.Mesh?(mesh.name||model.name):model.name,event.nativeEvent.shiftKey||event.nativeEvent.ctrlKey||event.nativeEvent.metaKey)}}>
       <group scale={normalization.scale} position={normalization.offset}><Clone object={gltf.scene}/></group>
+      {linkedAsset&&<Html position={[0,-normalization.size[1]/2-.22,0]} center distanceFactor={4.5} style={{pointerEvents:'none'}}><div className="twin-model-asset-name" title={linkedAssetName}><span aria-hidden="true">◆</span>{linkedAssetName}</div></Html>}
+      {showLabels&&<MeshLabels root={root} labels={model.labels??EMPTY_LABELS} assetId={linkedAsset} state={twinState||null}/>}
       {selected&&<lineSegments raycast={()=>{}} renderOrder={999}><edgesGeometry args={[new THREE.BoxGeometry(...normalization.size)]}/><lineBasicMaterial color="#a5f52c" depthTest={false} transparent opacity={.9}/></lineSegments>}
     </group>;
 }
@@ -78,7 +120,7 @@ function Ground({preset,color,shadows}:{preset:SceneOptions['preset'];color:stri
   return <mesh rotation={[-Math.PI/2,0,0]} position={[0,-1.35,0]} receiveShadow={shadows}><planeGeometry args={[200,200]}/><meshStandardMaterial color={color} map={texture||undefined} roughness={preset==='Studio'?.72:.95} metalness={preset==='Factory'?.08:0}/></mesh>;
 }
 
-function SceneContent({models,selectedIds,tool,sceneOptions,onSelect,onTransform,onMeshClick}:{models:UploadedModel[];selectedIds:string[];tool:Tool;sceneOptions:SceneOptions;onSelect:Props['onSelect'];onTransform:Props['onTransform'];onMeshClick:Props['onMeshClick']}) {
+function SceneContent({models,selectedIds,tool,sceneOptions,showLabels,onSelect,onTransform,onMeshClick}:{models:UploadedModel[];selectedIds:string[];tool:Tool;sceneOptions:SceneOptions;showLabels:boolean;onSelect:Props['onSelect'];onTransform:Props['onTransform'];onMeshClick:Props['onMeshClick']}) {
   const [revision,setRevision]=useState(0);
   const [dragRevision,setDragRevision]=useState(0);
   const [dragging,setDragging]=useState(false);
@@ -154,7 +196,7 @@ function SceneContent({models,selectedIds,tool,sceneOptions,onSelect,onTransform
     window.addEventListener('pointercancel',cancel,true);
     window.addEventListener('blur',cancel);
   };
-  const modelClick=(id:string,name:string,additive:boolean)=>{if(suppressClick.current)return;if(additive)onSelect(id,true);else if(!selectedIds.includes(id))onMeshClick(id,name)};
+  const modelClick=(id:string,path:string,name:string,additive:boolean)=>{if(suppressClick.current)return;if(additive)onSelect(id,true);else onMeshClick(id,path,name)};
   const commit=()=>{
     const group=groupRef.current;if(!group)return;group.updateWorldMatrix(true,true);
     const changes=chosen.flatMap(model=>{const object=group.children.find(c=>c.userData.modelId===model.id);if(!object)return [];const position=new THREE.Vector3(),rotation=new THREE.Quaternion(),scale=new THREE.Vector3();object.matrixWorld.decompose(position,rotation,scale);const euler=new THREE.Euler().setFromQuaternion(rotation);return [{id:model.id,position:position.toArray() as [number,number,number],rotation:[degrees(euler.x),degrees(euler.y),degrees(euler.z)] as [number,number,number],scale:scale.toArray() as [number,number,number]}]});
@@ -162,8 +204,8 @@ function SceneContent({models,selectedIds,tool,sceneOptions,onSelect,onTransform
   };
   return <><color attach="background" args={[sceneOptions.background]}/><ambientLight intensity={sceneOptions.ambient}/><directionalLight position={[10,15,10]} intensity={sceneOptions.keyLight} color={sceneOptions.lightColor} castShadow={sceneOptions.shadows}/><directionalLight position={[-8,6,-7]} intensity={sceneOptions.fillLight} color={sceneOptions.lightColor}/><Exposure value={sceneOptions.exposure}/><ModelEnvironment/><Ground preset={sceneOptions.preset} color={sceneOptions.floorColor} shadows={sceneOptions.shadows}/>
     <Suspense fallback={null}>
-      {unchosen.map(m=><ModelObject key={m.id} model={m} origin={[0,0,0]} selected={false} onReady={ready} onMeshClick={modelClick} onDragStart={dragStart}/>)}
-      {transform?<TransformControls key={`${selectedIds.join(',')}-${tool}-${dragRevision}`} mode={tool} onMouseUp={commit}><group ref={groupRef} position={origin}>{chosen.map(m=><ModelObject key={m.id} model={m} origin={origin} selected onReady={ready} onMeshClick={modelClick} onDragStart={dragStart}/>)}</group></TransformControls>:chosen.map(m=><ModelObject key={m.id} model={m} origin={[0,0,0]} selected onReady={ready} onMeshClick={modelClick} onDragStart={dragStart}/>) }
+      {unchosen.map(m=><ModelObject key={m.id} model={m} origin={[0,0,0]} selected={false} showLabels={showLabels} onReady={ready} onMeshClick={modelClick} onDragStart={dragStart}/>) }
+      {transform?<TransformControls key={`${selectedIds.join(',')}-${tool}-${dragRevision}`} mode={tool} onMouseUp={commit}><group ref={groupRef} position={origin}>{chosen.map(m=><ModelObject key={m.id} model={m} origin={origin} selected showLabels={showLabels} onReady={ready} onMeshClick={modelClick} onDragStart={dragStart}/>)}</group></TransformControls>:chosen.map(m=><ModelObject key={m.id} model={m} origin={[0,0,0]} selected showLabels={showLabels} onReady={ready} onMeshClick={modelClick} onDragStart={dragStart}/>) }
     </Suspense>
     <OrbitControls makeDefault enabled={sceneOptions.orbit&&!dragging} enableDamping dampingFactor={.08} enableZoom enablePan enableRotate minDistance={1.5} maxDistance={10000}/>
     {sceneOptions.grid&&<gridHelper args={[100,100,sceneOptions.preset==='Factory'?'#c9d2d3':'#52645d',sceneOptions.preset==='Factory'?'#828d91':'#283b3b']} position={[0,sceneOptions.preset==='Custom'?-2:-1.34,0]}/>}
@@ -172,8 +214,8 @@ function SceneContent({models,selectedIds,tool,sceneOptions,onSelect,onTransform
   </>;
 }
 
-export default function Viewer({models,selectedIds,tool,sceneOptions,onSelect,onClear,onTransform,onMeshClick}:Props) {
+export default function Viewer({models,selectedIds,tool,sceneOptions,showLabels,onSelect,onClear,onTransform,onMeshClick}:Props) {
   return <div className="twin-canvas"><Canvas key={sceneOptions.camera} shadows={sceneOptions.shadows} orthographic={sceneOptions.camera==='Orthographic'} camera={{position:[5,5,5],fov:50,near:.01,far:1000}} gl={{antialias:true,alpha:false}} onPointerMissed={onClear}>
-    <SceneContent models={models} selectedIds={selectedIds} tool={tool} sceneOptions={sceneOptions} onSelect={onSelect} onTransform={onTransform} onMeshClick={onMeshClick}/>
+    <SceneContent models={models} selectedIds={selectedIds} tool={tool} sceneOptions={sceneOptions} showLabels={showLabels} onSelect={onSelect} onTransform={onTransform} onMeshClick={onMeshClick}/>
   </Canvas>{models.length===0&&<div className="twin-canvas-empty"><strong>No model loaded</strong><span>Upload a GLB file from Models to view it here.</span></div>}</div>;
 }

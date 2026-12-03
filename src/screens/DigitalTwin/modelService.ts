@@ -17,7 +17,11 @@ export interface UploadedModel extends UploadResponse {
   position: [number, number, number];
   rotation: [number, number, number];
   scale: [number, number, number];
+  labels: MeshLabel[];
+  alertEffects: MeshAlertEffect[];
 }
+export type MeshLabel = { id:string; meshPath:string; meshName:string; propertyKey:string; kind:'property'|'measurement'; alertPropertyKey?:string; alertColor?:string; alertPulse?:boolean };
+export type MeshAlertEffect = { meshPath:string; meshName:string; propertyKey:string; color:string; pulse:boolean };
 const parse = async <T,>(response: Response): Promise<T> => {
   if (!response.ok) {
     const type = response.headers.get('content-type') || '';
@@ -26,7 +30,7 @@ const parse = async <T,>(response: Response): Promise<T> => {
   }
   return response.json() as Promise<T>;
 };
-export const getGeneratedModels = async () => parse<UploadedModel[]>(await fetch('/api/models', { cache: 'no-store' }));
+export const getGeneratedModels = async () => (await parse<UploadedModel[]>(await fetch('/api/models', { cache: 'no-store' }))).map(model=>({...model,labels:model.labels||[],alertEffects:model.alertEffects||[]}));
 export async function uploadModel(file: File, info:{name:string;assetId:string;description:string;tags:string}) {
   const form = new FormData();
   form.append('model', file);

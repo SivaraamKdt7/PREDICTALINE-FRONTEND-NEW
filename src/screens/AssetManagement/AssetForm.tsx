@@ -1,6 +1,8 @@
 import { Activity, Copy, Save, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { addHierarchyAsset, assetPath, assets, byId, kindOf, parentTypes, type Asset, type HierarchyKind, type Health, typeForKind, updateHierarchyAsset } from '../../data';
+import { assetPath, assets, byId, kindOf, parentTypes, type Asset, type HierarchyKind, type Health } from '../../data';
+import { createHierarchyNode } from '../../api/hierarchy/hierarchy';
+import { apiErrorText, apiFieldErrors } from '../../api/application/client';
 
 export type AssetPreview={parentId:string;name:string;kind:string;topic:string};
 type Props={asset?:Asset;draftType:HierarchyKind|null;selectedId:string;onSaved:(asset:Asset)=>void;onDelete:(id:string)=>void;onCancel:()=>void;onPreview:(preview:AssetPreview)=>void};
@@ -35,12 +37,16 @@ export default function AssetForm({asset,draftType,selectedId,onSaved,onDelete,o
   const [autoTopic,setAutoTopic]=useState(!asset?.topic);
   const [manualTopic,setManualTopic]=useState(asset?.topic||'');
   const [error,setError]=useState('');
+  const [fieldErrors,setFieldErrors]=useState<Record<string,string>>({});
+  const [saving,setSaving]=useState(false);
   const [confirmDelete,setConfirmDelete]=useState(false);
   const parent=byId(parentId);
   const generatedTopic=useMemo(()=>[...(parent?assetPath(parent):[]).map(node=>slug(node.code||node.name)),slug(code||name||'sensor'),slug(metric||'telemetry')].filter(Boolean).join('/'),[parent,code,name,metric]);
   const topic=autoTopic?generatedTopic:manualTopic;
   useEffect(()=>onPreview({parentId,name:isSensor?(name||`${code||'New sensor'} (${sensorType})`):name,kind,topic:isSensor?topic:''}),[parentId,name,code,sensorType,isSensor,kind,topic,onPreview]);
-  const save=()=>{
+  if(!draftType&&asset)return <section className="am-card am-form-card"><div className="am-card-head"><div><span className="am-kicker">NODE DETAILS</span><h2>{asset.name}</h2></div><span className="am-kind-badge">{kind}</span></div><div className="am-form-scroll"><div className="am-form-grid"><div className="am-model-note">Parent: {asset.parent?byId(asset.parent)?.name||'—':'Root'}</div><div className="am-model-note">Status: {asset.health}</div>{asset.topic&&<div className="am-model-note am-span-2">MQTT topic: {asset.topic}</div>}</div><p className="am-model-note">This API does not provide a node edit endpoint. Create a new node if its name or parent must change.</p>{error&&<p className="am-error" role="alert">{error}</p>}</div>{confirmDelete&&<div className="am-delete-confirm" role="alertdialog" aria-label={`Delete ${asset.name}`}><span>Delete <strong>{asset.name}</strong>?</span><div><button type="button" onClick={()=>setConfirmDelete(false)}>Cancel</button><button type="button" className="confirm" onClick={()=>onDelete(asset.id)}>Delete</button></div></div>}<div className="am-form-actions">{!asset.children?.length&&<button type="button" className="am-delete-button" onClick={()=>setConfirmDelete(true)}><Trash2 size={15}/> Delete</button>}<button type="button" className="am-secondary" onClick={onCancel}>Back</button></div></section>;
+  const save=async()=>{
+    if(!draftType)return;
     if(!parentId&&!isRoot){setError(`Add a ${allowed.join(' or ')} first.`);return}
     if(isSensor&&!code.trim()){setError('Enter a sensor ID.');return}
     if(!isSensor&&!name.trim()){setError('Enter a name.');return}
@@ -48,19 +54,22 @@ export default function AssetForm({asset,draftType,selectedId,onSaved,onDelete,o
     const displayName=isSensor?(name.trim()||`${code.trim()} (${sensorType})`):name.trim();
     const change:Partial<Asset>={name:displayName,code:code.trim(),parent:parentId,description:description.trim(),health,aiEnabled};
     if(isSensor)Object.assign(change,{sensorType,metric:metric.trim(),unit:unit.trim(),topic:topic.trim(),qos,payloadFormat,direction});
+    setSaving(true);setError('');setFieldErrors({});
     try{
-      const saved=draftType?addHierarchyAsset({...change,name:displayName,type:typeForKind(draftType),parent:parentId} as Omit<Asset,'id'|'health'|'children'>):updateHierarchyAsset(asset!.id,change);
-      onSaved(saved);
-    }catch(cause){setError(cause instanceof Error?cause.message:'Could not save.');}
+      const nodeType=({Enterprise:'enterprise',Site:'site',Area:'area','Work Center':'work_center'} as const)[draftType as 'Enterprise'|'Site'|'Area'|'Work Center'];
+      if(!nodeType)throw new Error('Create assets from the model-based asset form.');
+      const saved=await createHierarchyNode({type:nodeType,name:displayName,parentId:isRoot?null:parentId});
+      onSaved({id:saved.id,name:saved.name,type:change.type||({enterprise:'Plant',site:'Site',area:'Area',work_center:'Line'} as const)[nodeType],parent:saved.parentId||undefined,health:'Healthy',children:[]});
+    }catch(cause){setError(apiErrorText(cause));setFieldErrors(apiFieldErrors(cause))}finally{setSaving(false)}
   };
   return <section className="am-card am-form-card">
     <div className="am-card-head"><div><span className="am-kicker">{draftType?'NEW HIERARCHY NODE':'NODE CONFIGURATION'}</span><h2>{draftType?`Add ${draftType}`:asset?.name}</h2></div><span className="am-kind-badge">{kind}</span></div>
     <div className="am-form-scroll">
       <div className="am-section-title"><Activity size={16}/>{isSensor?'Sensor details':`${kind} details`}</div>
       <div className="am-form-grid">
-        <label><span>{isSensor?'Sensor ID':'Name'} <b>*</b></span><input value={isSensor?code:name} onChange={event=>isSensor?setCode(event.target.value):setName(event.target.value)} placeholder={isSensor?'e.g. Vib01':`Enter ${kind.toLowerCase()} name`}/></label>
+        <label><span>{isSensor?'Sensor ID':'Name'} <b>*</b></span><input value={isSensor?code:name} disabled={!draftType} onChange={event=>isSensor?setCode(event.target.value):setName(event.target.value)} placeholder={isSensor?'e.g. Vib01':`Enter ${kind.toLowerCase()} name`}/>{fieldErrors.name&&<small className="am-error">{fieldErrors.name}</small>}</label>
         <label>{isSensor?'Sensor type':'Code / ID'}{isSensor?<select value={sensorType} onChange={event=>setSensorType(event.target.value)}>{sensorTypes.map(type=><option key={type}>{type}</option>)}</select>:<input value={code} onChange={event=>setCode(event.target.value)} placeholder="Optional short ID"/>}</label>
-        <label><span>Parent {!isRoot&&<b>*</b>}</span><select value={parentId} onChange={event=>setParentId(event.target.value)} disabled={isRoot}>{isRoot?<option value="">World root</option>:parentOptions.length===0?<option value="">No eligible parent</option>:parentOptions.map(option=><option key={option.id} value={option.id}>{option.name} · {kindOf(option)}</option>)}</select></label>
+        <label><span>Parent {!isRoot&&<b>*</b>}</span><select value={parentId} onChange={event=>setParentId(event.target.value)} disabled={isRoot||!draftType}>{isRoot?<option value="">World root</option>:parentOptions.length===0?<option value="">No eligible parent</option>:parentOptions.map(option=><option key={option.id} value={option.id}>{option.name} · {kindOf(option)}</option>)}</select>{fieldErrors.parentId&&<small className="am-error">{fieldErrors.parentId}</small>}</label>
         {isSensor?<label><span>Measurement / metric <b>*</b></span><input value={metric} onChange={event=>setMetric(event.target.value)} placeholder="e.g. Velocity"/></label>:null}
         {isSensor&&<label><span>Unit <b>*</b></span><input value={unit} onChange={event=>setUnit(event.target.value)} placeholder="e.g. mm/s"/></label>}
         {isSensor&&<label>Display name<input value={name} onChange={event=>setName(event.target.value)} placeholder="Optional name"/></label>}
@@ -79,7 +88,7 @@ export default function AssetForm({asset,draftType,selectedId,onSaved,onDelete,o
       {error&&<p className="am-error" role="alert">{error}</p>}
     </div>
     {confirmDelete&&asset&&<div className="am-delete-confirm" role="alertdialog" aria-label={`Delete ${asset.name}`}><span>Delete <strong>{asset.name}</strong>{asset.children?.length?' and everything beneath it':''}?</span><div><button type="button" onClick={()=>setConfirmDelete(false)}>Cancel</button><button type="button" className="confirm" onClick={()=>onDelete(asset.id)}>Delete</button></div></div>}
-    <div className="am-form-actions">{asset&&(asset.parent||assets.filter(a=>a.type==='Plant'&&!a.parent).length>1)&&<button type="button" className="am-delete-button" onClick={()=>setConfirmDelete(true)}><Trash2 size={15}/> Delete</button>}<button type="button" className="am-secondary" onClick={onCancel}>Cancel</button><button type="button" className="am-primary" onClick={save}><Save size={15}/>{draftType?`Save ${draftType}`:'Save changes'}</button></div>
+    <div className="am-form-actions">{asset&&!asset.children?.length&&<button type="button" className="am-delete-button" onClick={()=>setConfirmDelete(true)}><Trash2 size={15}/> Delete</button>}<button type="button" className="am-secondary" onClick={onCancel}>Back</button>{draftType&&<button type="button" className="am-primary" disabled={saving} onClick={()=>void save()}><Save size={15}/>{`Save ${draftType}`}</button>}</div>
   </section>;
 }
 function RadioIcon(){return <span className="am-radio-symbol">◉</span>}

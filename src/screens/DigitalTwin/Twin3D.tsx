@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useQuery } from '@tanstack/react-query';
 import {
   Box,
   ChevronDown,
@@ -22,7 +23,13 @@ import {
   X,
 } from "lucide-react";
 import Viewer from './Viewer';
-import { deleteModel, getGeneratedModels, saveModel, uploadModel, type UploadedModel } from './modelService';
+import { deleteModel, getGeneratedModels, saveModel, uploadModel, type MeshAlertEffect, type MeshLabel, type UploadedModel } from './modelService';
+import { assets, byId } from '../../data';
+import { twinApi, useTwinState, twinDisplayValue, twinSeverity } from '../../api/twinState';
+import './twinStateOverlay.css';
+import './meshLabels.css';
+import './lineAlign.css';
+import './meshAlertEffects.css';
 
 type Vector = [number, number, number];
 type ScenePreset = 'Custom'|'Factory'|'Grass'|'Studio';
@@ -77,20 +84,29 @@ async function isGlb(file: File) {
   );
 }
 
-export default function Twin3D() {
+export default function Twin3D({selectedAssetId}:{selectedAssetId:string}) {
   const [models, setModels] = useState<UploadedModel[]>([]);
   const modelsRef = useRef<UploadedModel[]>([]);
   const saveTimers = useRef(new Map<string,ReturnType<typeof setTimeout>>());
+  const labelSaveQueue = useRef(new Map<string,Promise<void>>());
   const [selected, setSelected] = useState<string[]>([]);
+  const [alignAxis,setAlignAxis]=useState<'x'|'y'|'z'>('x');
   const [activeId, setActiveId] = useState<string | null>(null);
   const [propertiesOpen,setPropertiesOpen]=useState(false);
+  const [showLabels,setShowLabels]=useState(true);
   const [panel, setPanel] = useState<"models" | "scene" | null>(null);
   const [upload, setUpload] = useState(false);
   const [search, setSearch] = useState("");
   const [tool, setTool] = useState<"select" | "rotate" | "scale">(
     "select",
   );
-  const [meshSelection,setMeshSelection]=useState<{modelId:string;meshName:string}|null>(null);
+  const [meshSelection,setMeshSelection]=useState<{modelId:string;meshPath:string;meshName:string}|null>(null);
+  const [labelChoice,setLabelChoice]=useState('');
+  const [alertChoice,setAlertChoice]=useState('');
+  const [alertColor,setAlertColor]=useState('#ff5b45');
+  const [alertPulse,setAlertPulse]=useState(true);
+  const [showLabelAlert,setShowLabelAlert]=useState(false);
+  const [editingLabelId,setEditingLabelId]=useState<string|null>(null);
   const [scene, setScene] = useState<Scene>(sceneDefaults);
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState("");
@@ -109,6 +125,35 @@ export default function Twin3D() {
       .includes(search.toLowerCase()),
   );
   const active = models.find((m) => m.id === activeId);
+  const selectedAsset=byId(selectedAssetId);
+  const selectedMachine=selectedAsset?.type==='Machine'?selectedAsset:selectedAsset?.parent&&byId(selectedAsset.parent)?.type==='Machine'?byId(selectedAsset.parent):null;
+  const twinAsset=active?.assetId?(byId(active.assetId)||{id:active.assetId,name:active.name}):selectedMachine;
+  const {state:twinState}=useTwinState(twinAsset?.id||'',!!twinAsset,3000);
+  const twinStatus=twinSeverity(twinState);
+  const activeDefinition=useQuery({queryKey:['twin-definition',active?.assetId],queryFn:()=>twinApi.definition(active!.assetId),enabled:!!active?.assetId,staleTime:60_000});
+  const activeRules=useQuery({queryKey:['twin-rules',active?.assetId],queryFn:()=>twinApi.rules(active!.assetId),enabled:!!active?.assetId,staleTime:15_000});
+  const persistMeshSettings=(id:string,change:{labels?:MeshLabel[];alertEffects?:MeshAlertEffect[]})=>{
+    const timer=saveTimers.current.get(id);if(timer)clearTimeout(timer);saveTimers.current.delete(id);
+    const next=modelsRef.current.map(model=>model.id===id?{...model,...change}:model);
+    const changed=next.find(model=>model.id===id);if(!changed)return;
+    modelsRef.current=next;setModels(next);
+    const pending=labelSaveQueue.current.get(id)||Promise.resolve();
+    const save=pending.catch(()=>undefined).then(async()=>{await saveModel(changed)}).catch(cause=>{setApiError(cause instanceof Error?cause.message:'Could not save mesh labels');void refreshModels()});
+    labelSaveQueue.current.set(id,save);
+  };
+  const persistLabels=(id:string,labels:MeshLabel[])=>persistMeshSettings(id,{labels});
+  const persistAlertEffects=(id:string,alertEffects:MeshAlertEffect[])=>persistMeshSettings(id,{alertEffects});
+  const addMeshLabel=()=>{
+    if(!active||!meshSelection||!labelChoice)return;
+    const [kind,propertyKey]=labelChoice.split(':',2);
+    if(!propertyKey||(kind!=='property'&&kind!=='measurement'))return;
+    const labels=active.labels||[];
+    if(labels.some(label=>label.id!==editingLabelId&&label.meshPath===meshSelection.meshPath&&label.kind===kind&&label.propertyKey===propertyKey)){setApiError('This field is already attached to the selected mesh.');return}
+    const next:MeshLabel={id:editingLabelId||`${Date.now()}-${Math.random().toString(36).slice(2)}`,meshPath:meshSelection.meshPath,meshName:meshSelection.meshName,kind,propertyKey,...(showLabelAlert&&alertChoice?{alertPropertyKey:alertChoice,alertColor,alertPulse}:{})};
+    persistLabels(active.id,editingLabelId?labels.map(label=>label.id===editingLabelId?next:label):[...labels,next]);
+    setLabelChoice('');setAlertChoice('');setShowLabelAlert(false);setEditingLabelId(null);
+  };
+  const editMeshLabel=(label:MeshLabel)=>{if(!active)return;setActiveId(active.id);setPropertiesOpen(true);setMeshSelection({modelId:active.id,meshPath:label.meshPath,meshName:label.meshName});setEditingLabelId(label.id);setLabelChoice(`${label.kind}:${label.propertyKey}`);setShowLabelAlert(!!label.alertPropertyKey);setAlertChoice(label.alertPropertyKey||'');setAlertColor(label.alertColor||'#ff5b45');setAlertPulse(label.alertPulse??true)};
   const refreshModels = useCallback(async () => {
     setLoading(true); setApiError('');
     try {
@@ -142,8 +187,21 @@ export default function Twin3D() {
     setSelected((ids) => checked ? [...new Set([...ids, id])] : ids.filter((x) => x !== id));
     if (checked) {setActiveId(id);setPropertiesOpen(true)}
   };
-  const bulkVisible = (visible: boolean) =>
-    selected.forEach(id=>update(id,{visible}));
+  const alignSelected=()=>{
+    const axis=alignAxis==='x'?0:alignAxis==='y'?1:2;
+    const crossAxes=[0,1,2].filter(index=>index!==axis);
+    const items=modelsRef.current.filter(model=>selected.includes(model.id)).sort((a,b)=>a.position[axis]-b.position[axis]);
+    if(items.length<2)return;
+    const center=items.reduce((sum,model)=>sum+model.position[axis],0)/items.length;
+    const crossCenters=crossAxes.map(cross=>items.reduce((sum,model)=>sum+model.position[cross],0)/items.length);
+    const spacing=4.5;
+    items.forEach((model,index)=>{
+      const position=[...model.position] as Vector;
+      position[axis]=center+(index-(items.length-1)/2)*spacing;
+      crossAxes.forEach((cross,index)=>{position[cross]=crossCenters[index]});
+      update(model.id,{position});
+    });
+  };
   const resetSelectedTransforms = () => {
     const selectedModels=modelsRef.current.filter(model=>selected.includes(model.id));
     const otherModels=modelsRef.current.filter(model=>!selected.includes(model.id));
@@ -224,11 +282,12 @@ export default function Twin3D() {
       aria-label="3D view workspace"
       style={{ background: scene.background }}
     >
-      <Viewer models={models} selectedIds={selected} tool={tool} sceneOptions={scene}
+      <Viewer models={models} selectedIds={selected} tool={tool} sceneOptions={scene} showLabels={showLabels}
         onSelect={(id,additive)=>{setSelected(ids=>additive?(ids.includes(id)?ids.filter(x=>x!==id):[...ids,id]):[id]);setActiveId(id);setPropertiesOpen(true);setMeshSelection(null)}}
         onClear={()=>{setSelected([]);setMeshSelection(null)}}
         onTransform={changes=>changes.forEach(({id,position,rotation,scale})=>update(id,{position,rotation,scale}))}
-        onMeshClick={(modelId,meshName)=>{setLastMesh(meshName);setMeshSelection({modelId,meshName});setSelected([]);setActiveId(modelId)}}/>
+        onMeshClick={(modelId,meshPath,meshName)=>{setLastMesh(meshName);setMeshSelection({modelId,meshPath,meshName});setLabelChoice('');setSelected([]);setActiveId(modelId);setPropertiesOpen(true);setPanel(null)}}/>
+      {twinAsset&&twinState&&<div className="twin-live-overlay"><strong>{twinAsset.name} · {twinStatus}</strong>{Object.entries(twinState).slice(0,4).map(([key,value])=><span key={key}>{key}: {twinDisplayValue(value)}</span>)}</div>}
       {meshSelection&&<div className="twin-whole-model-action"><span>Mesh: {meshSelection.meshName||'unnamed'}</span><button onClick={()=>{setSelected([meshSelection.modelId]);setActiveId(meshSelection.modelId);setPropertiesOpen(true);setMeshSelection(null);setTool('select')}}><Box size={14}/> Whole model</button></div>}
       {selected.length>0&&!meshSelection&&<button className="twin-transform-reset" type="button" onClick={resetSelectedTransforms} title="Arrange selected models around the world origin; reset rotation and scale"><RotateCcw size={14}/> Reset transform{selected.length>1?` (${selected.length})`:''}</button>}
       {apiError&&<div className="twin-api-error" role="alert">{apiError}<button onClick={()=>setApiError('')} aria-label="Dismiss error"><X size={14}/></button></div>}
@@ -269,6 +328,7 @@ export default function Twin3D() {
           </button>
         ))}
         {active&&<button className={'twin-icon-tool twin-details-tool '+(propertiesOpen?'active':'')} type="button" onClick={()=>{setPanel(null);setPropertiesOpen(open=>!open)}} aria-label="Model details" title="Model details" aria-pressed={propertiesOpen}><PanelRightOpen size={16}/><span>Details</span></button>}
+        <button className={'twin-icon-tool '+(showLabels?'active':'')} type="button" onClick={()=>setShowLabels(value=>!value)} aria-label={showLabels?'Hide mesh labels':'Show mesh labels'} title={showLabels?'Hide mesh labels':'Show mesh labels'} aria-pressed={showLabels}>{showLabels?<Eye size={16}/>:<EyeOff size={16}/>}<span>Labels</span></button>
       </div>
 
       {panel === "models" && (
@@ -370,12 +430,7 @@ export default function Twin3D() {
           </div>
           {selected.length > 0 && (
             <div className="twin-bulk-actions">
-              <button onClick={() => bulkVisible(true)}>
-                <Eye size={14} /> Show
-              </button>
-              <button onClick={() => bulkVisible(false)}>
-                <EyeOff size={14} /> Hide
-              </button>
+              {selected.length>1&&<div className="twin-line-align"><select aria-label="Line alignment axis" value={alignAxis} onChange={event=>setAlignAxis(event.target.value as 'x'|'y'|'z')}><option value="x">X axis</option><option value="y">Y axis</option><option value="z">Z axis</option></select><button type="button" onClick={alignSelected} title="Arrange selected models in a line around their current position"><Move3D size={14}/> Align line</button></div>}
               <button className="danger" onClick={removeSelected}>
                 <Trash2 size={14} /> Remove
               </button>
@@ -494,13 +549,24 @@ export default function Twin3D() {
               />
             </label>
             <label className="twin-field">
-              Asset ID
-              <input
-                value={active.assetId}
-                onChange={(e) => update(active.id, { assetId: e.target.value })}
-                placeholder="Optional asset link"
-              />
+              Linked asset
+              <select value={active.assetId} onChange={(e) => update(active.id, { assetId: e.target.value })}>
+                <option value="">No asset link</option>
+                {active.assetId&&!assets.some(item=>item.type==='Machine'&&item.id===active.assetId)&&<option value={active.assetId}>Legacy link: {active.assetId}</option>}
+                {assets.filter(item=>item.type==='Machine').map(item=><option value={item.id} key={item.id}>{item.name} · {item.id}</option>)}
+              </select>
             </label>
+            <div className="twin-mesh-config">
+              <strong>Mesh display</strong>
+              <p>Pick a mesh in the 3D view, choose its live value, then add an optional alert style.</p>
+              {!active.assetId&&<small>Link this model to an asset above to enable live mesh display.</small>}
+              {active.assetId&&activeDefinition.isPending&&<small>Loading Twin State fields…</small>}
+              {active.assetId&&activeDefinition.isError&&<small className="twin-mesh-error">{activeDefinition.error.message}</small>}
+              {active.assetId&&activeRules.isError&&<small className="twin-mesh-error">{activeRules.error.message}</small>}
+              {active.assetId&&meshSelection?.modelId!==active.id&&<div className="twin-label-empty">Click a part of the model to add a label, or edit a saved label below.</div>}
+              {meshSelection?.modelId===active.id&&activeDefinition.data&&<div className="twin-mesh-target twin-label-editor"><span>SELECTED MESH</span><b>{meshSelection.meshName||'Unnamed mesh'}</b><label className="twin-field">Label value<select value={labelChoice} onChange={event=>setLabelChoice(event.target.value)}><option value="">Choose a property or measurement</option><optgroup label="Model properties">{activeDefinition.data.properties.map(property=><option key={`property:${property.key}`} value={`property:${property.key}`}>{property.name||property.key} · {property.dataType}</option>)}</optgroup><optgroup label="Measurements">{activeDefinition.data.sensors.map(sensor=><option key={`measurement:${sensor.measurement_key}`} value={`measurement:${sensor.measurement_key}`}>{sensor.measurement_key} · {sensor.measurement_type}</option>)}</optgroup></select></label><label className="twin-label-alert-toggle"><input type="checkbox" checked={showLabelAlert} onChange={event=>{setShowLabelAlert(event.target.checked);if(!event.target.checked)setAlertChoice('')}}/> Change this label when an alert triggers <small>Optional</small></label>{showLabelAlert&&<div className="twin-label-alert-fields"><label className="twin-field">Alert property<select value={alertChoice} onChange={event=>setAlertChoice(event.target.value)}><option value="">Choose configured alert</option>{activeDefinition.data.properties.filter(property=>activeRules.data?.some(rule=>rule.propertyKey===property.key&&rule.isAlert)).map(property=><option key={property.key} value={property.key}>{property.name||property.key}</option>)}</select></label><div className="twin-alert-options"><label>Alert color <input type="color" value={alertColor} onChange={event=>setAlertColor(event.target.value)}/></label><label><input type="checkbox" checked={alertPulse} onChange={event=>setAlertPulse(event.target.checked)}/> Pulse label and mesh</label></div>{!activeRules.isPending&&!activeRules.data?.some(rule=>rule.isAlert)&&<small>Configure an alert rule in Asset Manage first.</small>}</div>}<button type="button" className="twin-mesh-add" disabled={!labelChoice||!meshSelection.meshPath||(!editingLabelId&&(active.labels||[]).length>=50)||(showLabelAlert&&!alertChoice)} onClick={addMeshLabel} >{editingLabelId?'Save label':'Add label'}</button>{editingLabelId&&<button type="button" className="twin-label-cancel" onClick={()=>{setEditingLabelId(null);setLabelChoice('');setAlertChoice('');setShowLabelAlert(false)}}>Cancel editing</button>}</div>}
+              {((active.labels||[]).length>0||(active.alertEffects||[]).length>0)&&<div className="twin-mesh-bindings"><strong>Saved labels</strong>{(active.labels||[]).map(label=><div key={label.id}><span><b>{label.propertyKey}</b><small>{label.meshName||'Mesh'}{label.alertPropertyKey?` · Alert: ${label.alertPropertyKey}`:''}</small></span><button type="button" className="twin-label-edit-button" onClick={()=>editMeshLabel(label)} aria-label={`Edit ${label.propertyKey} label`}>Edit</button><button type="button" onClick={()=>persistLabels(active.id,(active.labels||[]).filter(item=>item.id!==label.id))} aria-label={`Remove ${label.propertyKey} label`}><X size={13}/></button></div>)}{(active.alertEffects||[]).map(effect=><div key={effect.meshPath}><span><b>{effect.meshName||'Mesh'} · Alert effect</b><small>{effect.propertyKey} · {effect.pulse?'pulsing':'steady'} color</small></span><button type="button" onClick={()=>persistAlertEffects(active.id,(active.alertEffects||[]).filter(item=>item.meshPath!==effect.meshPath))} aria-label={`Remove alert effect from ${effect.meshName}`}><X size={13}/></button></div>)}</div>}
+            </div>
             <label className="twin-field">
               Description
               <textarea
@@ -643,12 +709,11 @@ export default function Twin3D() {
                 />
               </label>
               <label>
-                Asset ID
-                <input
-                  value={assetId}
-                  onChange={(e) => setAssetId(e.target.value)}
-                  placeholder="e.g. motor"
-                />
+                Linked asset
+                <select value={assetId} onChange={(e) => setAssetId(e.target.value)}>
+                  <option value="">No asset link</option>
+                  {assets.filter(item=>item.type==='Machine').map(item=><option value={item.id} key={item.id}>{item.name} · {item.id}</option>)}
+                </select>
               </label>
             </div>
             <label className="twin-upload-label">

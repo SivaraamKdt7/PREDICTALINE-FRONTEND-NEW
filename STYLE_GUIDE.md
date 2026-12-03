@@ -67,7 +67,7 @@ The left hierarchy is the primary asset selector. Preserve its compact indentati
 
 Check it in both themes at mobile, laptop, and desktop widths. Confirm navigation and selection lead to the right asset, active states do not shift layout, text does not overflow, and `npm run build` passes.
 
-Model definitions and locally created hierarchy nodes currently use browser storage through mock services. Live MQTT data and backend persistence can replace this layer later without changing these visual rules.
+Model definitions and hierarchy nodes come from the application API. Live MQTT readings and ML predictions remain separate integrations.
 
 ## Feature Lab
 
@@ -92,13 +92,20 @@ The editor uses its own width for responsive breakpoints because the plant hiera
 
 Configuration → Asset Models is the single library for equipment schemas. Keep saved versions read-only. A new version copies the selected schema and increments its version; existing assets remain pinned to the version used at creation. Block deletion while any asset or generated sensor references that version. Use the compact list and form styles in `src/screens/AssetManagement/assetModels.css` and the shared theme tokens.
 
-An Asset Model has an immutable name and sensor definitions only. The preset chips cover common industrial and mining sensors, support multiple types, and supply default units. Draft rows can be duplicated, assigned number/string data types, or given another unit. MQTT topics and sensor mounting locations belong to asset instances, never to reusable models.
+An Asset Model has an immutable name, named measurements, and optional typed properties. Each measurement selects a common industrial sensor type from a dropdown, then a number/string data type and unit. Properties have a name and number/string/boolean data type. MQTT topics and sensor mounting locations belong to asset instances, never to reusable models.
 
-The left hierarchy add menu offers Enterprise, Site, Area, Work Center, and Asset. Add Asset opens `ModelAssetForm.tsx`: the hierarchy parent is inferred from the selected left-tree node, as in the original form. It shows Name, a unique immutable Asset ID, Parent, and Model type at the top, then an MQTT topic and optional mounting-location dropdown for every model sensor. The parent defaults from the selected left-tree node. Saving creates the asset and its sensor children together. Generated sensors remain selectable for Health, while Manage points to the parent asset for topic changes. Existing legacy nodes remain readable and editable through `AssetForm.tsx`.
+The left hierarchy add menu offers Enterprise, Site, Area, Work Center, and Asset. Add Asset opens `ModelAssetForm.tsx`: the parent is inferred from the selected node and must be a work center. It shows Name, Asset ID, Parent, and Model type, then exactly one MQTT mapping and optional mounting location per model measurement. The API creates the asset and sensors together. Manage loads saved assets from `GET /assets/{id}` and submits complete edits with `PUT /assets/{id}`. The backend generated asset topic is read-only. Non-asset hierarchy nodes have no update endpoint; leaf nodes can be deleted.
 
-`src/services/assetModelService.ts` is the mock API boundary for model list/create/delete and model-based asset save. Model definitions and locally created hierarchy nodes use browser storage for now; replace the service calls and storage adapter with backend APIs later. Keep model IDs and measurement keys stable, validate duplicate MQTT topics, and never reset live sensor state when an asset's metadata is edited.
+`src/api/application/client.ts` holds the shared application base URL and structured errors. `src/api/configuration/` and `src/api/hierarchy/` contain endpoint clients and TanStack Query keys. Use `VITE_APPLICATION_API_BASE_URL` for both; leave the ML API URL separate. Invalidate hierarchy queries after creates and deletes, and model queries after model changes.
 
 The tree and existing sensor Health screens use the shared asset nodes. Keep ISA-95 order, muted dotted guides, responsive one-column forms on mobile, and the existing dark/light theme variables.
 
+## Live telemetry
+
+Asset and sensor Health views load `GET /assets/{id}` and subscribe through `src/services/telemetry/useAssetTelemetry.ts`. The asset topic supplies aggregate readings; exact sensor topics supply individual readings. Match messages by backend sensor ID and label the source stream, quality, location, and timestamp. Keep sample health and prediction placeholders visually separate from live telemetry. The MQTT URL defaults to `ws://<frontend hostname>:19083/mqtt`; `VITE_MQTT_WS_URL` can override it.
 
 
+
+
+
+The left add menu validates the selected parent against `parentTypes` before opening a creation form. Keep an inline role=alert message in the menu when the selection is invalid. Add Asset loads the latest version of each model and renders that version's properties and measurements; an existing asset can also show its pinned older version.

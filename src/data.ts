@@ -1,5 +1,5 @@
 export type Health = 'Healthy' | 'Warning' | 'Critical';
-export type Asset = { id: string; name: string; type: string; parent?: string; health: Health; topic?: string; value?: string; unit?: string; children?: string[]; code?: string; description?: string; sensorType?: string; metric?: string; qos?: number; payloadFormat?: string; direction?: string; aiEnabled?: boolean; modelId?: string; measurementKey?: string; attributeValues?: Record<string,string>; createdLocally?: boolean; manufacturer?: string; serialNumber?: string; modelNumber?: string; installedAt?: string; sensorLocation?: string; dataType?: string };
+export type Asset = { id: string; name: string; type: string; parent?: string; health: Health; topic?: string; value?: string; unit?: string; children?: string[]; code?: string; description?: string; sensorType?: string; metric?: string; qos?: number; payloadFormat?: string; direction?: string; aiEnabled?: boolean; modelId?: string; measurementKey?: string; attributeValues?: Record<string,string>; propertyValues?: Record<string,string>; createdLocally?: boolean; manufacturer?: string; serialNumber?: string; modelNumber?: string; installedAt?: string; sensorLocation?: string; dataType?: string };
 export const assets: Asset[] = [
   {id:'plant',name:'NMDC',type:'Plant',health:'Healthy',children:['site','bacheli','donimalai','kumaraswamy']},
   {id:'site',name:'Kirandul',type:'Site',parent:'plant',health:'Healthy',children:['mining','production','screening','beneficiation']},
@@ -30,7 +30,7 @@ try{
 export function persistModelAssets(){try{localStorage.setItem(modelAssetsStorageKey,JSON.stringify(assets.filter(asset=>asset.modelId||asset.createdLocally)))}catch{/* Demo data still works in memory. */}}export const byId = (id: string) => assets.find(a => a.id === id);
 export type HierarchyKind = 'Enterprise'|'Site'|'Area'|'Work Center'|'Asset'|'Component'|'Sensor';
 export const kindOf = (asset:Asset):HierarchyKind|'Enterprise' => asset.type==='Plant'?'Enterprise':asset.type==='Line'?'Work Center':asset.type==='Machine'?'Asset':asset.type as HierarchyKind;
-export const parentTypes:Record<HierarchyKind,string[]> = {Enterprise:[],Site:['Plant'],Area:['Site'], 'Work Center':['Area'],Asset:['Line','Area'],Component:['Machine','Component'],Sensor:['Machine','Component']};
+export const parentTypes:Record<HierarchyKind,string[]> = {Enterprise:[],Site:['Plant'],Area:['Site'], 'Work Center':['Area'],Asset:['Line'],Component:['Machine','Component'],Sensor:['Machine','Component']};
 export const typeForKind = (kind:HierarchyKind) => kind==='Enterprise'?'Plant':kind==='Work Center'?'Line':kind==='Asset'?'Machine':kind;
 export const assetPath = (asset:Asset):Asset[] => {const path:Asset[]=[];let node:Asset|undefined=asset;while(node){path.unshift(node);node=node.parent?byId(node.parent):undefined}return path};
 export function addHierarchyAsset(details:Omit<Asset,'id'|'health'|'children'>):Asset {
@@ -81,7 +81,3 @@ export function addTopic(path: string): Asset {
   parent.children = [...(parent.children || []), asset.id];
   return asset;
 }
-
-
-
-

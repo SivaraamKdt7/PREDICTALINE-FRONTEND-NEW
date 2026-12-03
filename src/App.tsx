@@ -1,6 +1,11 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type PointerEvent } from "react";
+import { useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronRight, Layers3, X } from "lucide-react";
-import { addTopic, byId, deleteHierarchyAsset, type Asset, type HierarchyKind } from "./data";
+import { addTopic, assets, byId, type Asset, type HierarchyKind } from "./data";
+import { apiErrorText } from './api/application/client';
+import { applyAssetDetails, applyHierarchyTree, applyNodeDetails } from './api/hierarchy/bridge';
+import { deleteHierarchyNode } from './api/hierarchy/hierarchy';
+import { hierarchyKeys, useHierarchy, useHierarchyAsset, useHierarchyNode } from './api/hierarchy/queries';
 import Sidebar from "./components/Sidebar";
 import Dashboard from "./screens/Dashboard";
 import AssetWorkspace from "./screens/AssetManagement/AssetWorkspace";
@@ -13,6 +18,8 @@ import Header, { tabs, type Page } from "./components/Header";
 const nav = tabs;
 const DigitalTwin = lazy(() => import('./screens/DigitalTwin/DigitalTwin'));
 export default function App() {
+  const queryClient=useQueryClient();
+  const hierarchy=useHierarchy();
   const [page, setPage] = useState<Page>("Dashboard");
   const [twinInitialView,setTwinInitialView]=useState<'3D'|'Graph'>('3D');
   const [selected, setSelected] = useState("motor");
@@ -25,6 +32,16 @@ export default function App() {
     localStorage.getItem("connectmq-theme") === "light" ? "light" : "dark",
   );
   const [notice, setNotice] = useState("");
+  useEffect(()=>{
+    if(!hierarchy.data)return;
+    applyHierarchyTree(hierarchy.data);
+    setDataVersion(value=>value+1);
+    setSelected(previous=>assets.some(asset=>asset.id===previous)?previous:assets[0]?.id||'');
+  },[hierarchy.data]);
+  const selectedNode=useHierarchyNode(hierarchy.data&&selected?selected:'');
+  const selectedAsset=useHierarchyAsset(selectedNode.data?.type==='asset'?selected:'');
+  useEffect(()=>{if(selectedNode.data){applyNodeDetails(selectedNode.data);setDataVersion(value=>value+1)}},[selectedNode.data]);
+  useEffect(()=>{if(selectedAsset.data){applyAssetDetails(selectedAsset.data);setDataVersion(value=>value+1)}},[selectedAsset.data]);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("connectmq-theme", theme);
@@ -39,6 +56,7 @@ export default function App() {
   const openInTwin=(id:string)=>{setSelected(id);setTwinInitialView('Graph');setPage('Digital Twin')};
   const startHierarchyAdd=(kind:HierarchyKind)=>{setAddType(kind);setPage('Asset');setSidebarOpen(false)};
   const saveHierarchy=(asset:Asset)=>{
+    void queryClient.invalidateQueries({queryKey:hierarchyKeys.all});
     setDataVersion(value=>value+1);
     setSelected(asset.id);
     setAddType(null);
@@ -54,16 +72,18 @@ export default function App() {
     setNotice("Subscribed to " + path);
     setTimeout(() => setNotice(""), 4500);
   };
-  const removeAsset=(id:string)=>{
+  const removeAsset=async(id:string)=>{
     try {
-      const {nextId,count}=deleteHierarchyAsset(id);
+      const nextId=byId(id)?.parent||'';
+      await deleteHierarchyNode(id);
+      await queryClient.invalidateQueries({queryKey:hierarchyKeys.all});
       setSelected(nextId);
       setDataVersion(value=>value+1);
       setAddType(null);
       setPage('Asset');
-      setNotice(`${count} ${count===1?'node':'nodes'} deleted`);
+      setNotice('Node deleted');
       setTimeout(()=>setNotice(''),4500);
-    } catch(error) {setNotice(error instanceof Error?error.message:'Could not delete this node.');setTimeout(()=>setNotice(''),4500)}
+    } catch(error) {setNotice(apiErrorText(error));setTimeout(()=>setNotice(''),4500)}
   };
   const moveCardLight=(event:PointerEvent<HTMLElement>)=>{
     if(event.pointerType==='touch')return;

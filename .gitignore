@@ -3,3 +3,8 @@ dist/
 *.tsbuildinfo
 public/models/
 *.log
+.env
+.env.*
+!.env.example
+docs/__pycache__/
+docs/qa/

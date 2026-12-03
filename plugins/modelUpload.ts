@@ -7,7 +7,11 @@ import Busboy from 'busboy';
 import type { Plugin } from 'vite';
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
-type StoredModel = { id:string; componentPath:string; componentName:string; modelUrl:string; name:string; assetId:string; description:string; tags:string; size:number; visible:boolean; wireframe:boolean; castShadow:boolean; receiveShadow:boolean; position:[number,number,number]; rotation:[number,number,number]; scale:[number,number,number] };
+type MeshLabel = {id:string;meshPath:string;meshName:string;propertyKey:string;kind:'property'|'measurement';alertPropertyKey?:string;alertColor?:string;alertPulse?:boolean};
+type MeshAlertEffect = {meshPath:string;meshName:string;propertyKey:string;color:string;pulse:boolean};
+type StoredModel = { id:string; componentPath:string; componentName:string; modelUrl:string; name:string; assetId:string; description:string; tags:string; size:number; visible:boolean; wireframe:boolean; castShadow:boolean; receiveShadow:boolean; position:[number,number,number]; rotation:[number,number,number]; scale:[number,number,number]; labels?:MeshLabel[]; alertEffects?:MeshAlertEffect[] };
+const validLabels=(value:unknown):value is MeshLabel[]=>Array.isArray(value)&&value.length<=50&&value.every(item=>item&&typeof item==='object'&&typeof item.id==='string'&&item.id.length<=80&&typeof item.meshPath==='string'&&/^(\d+)(\/\d+)*$/.test(item.meshPath)&&item.meshPath.length<=160&&typeof item.meshName==='string'&&item.meshName.length<=160&&typeof item.propertyKey==='string'&&item.propertyKey.length<=160&&(item.kind==='property'||item.kind==='measurement')&&(item.alertPropertyKey===undefined||typeof item.alertPropertyKey==='string'&&item.alertPropertyKey.length<=160)&&(item.alertColor===undefined||typeof item.alertColor==='string'&&/^#[0-9a-fA-F]{6}$/.test(item.alertColor))&&(item.alertPulse===undefined||typeof item.alertPulse==='boolean'));
+const validAlertEffects=(value:unknown):value is MeshAlertEffect[]=>Array.isArray(value)&&value.length<=50&&value.every(item=>item&&typeof item==='object'&&typeof item.meshPath==='string'&&/^(\d+)(\/\d+)*$/.test(item.meshPath)&&item.meshPath.length<=160&&typeof item.meshName==='string'&&item.meshName.length<=160&&typeof item.propertyKey==='string'&&item.propertyKey.length<=160&&typeof item.color==='string'&&/^#[0-9a-fA-F]{6}$/.test(item.color)&&typeof item.pulse==='boolean');
 const send = (res:ServerResponse, data:unknown, status=200) => { if(res.writableEnded)return;res.statusCode=status;res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');res.end(JSON.stringify(data)); };
 const fail = (res:ServerResponse, status:number, message:string) => send(res,{error:message},status);
 const safeId = (id:string) => /^[a-f0-9-]{36}$/i.test(id);
@@ -49,7 +53,7 @@ function register(middlewares:{use:(path:string, handler:(req:IncomingMessage,re
         wireframe:typeof changes.wireframe==='boolean'?changes.wireframe:current.wireframe,
         castShadow:typeof changes.castShadow==='boolean'?changes.castShadow:current.castShadow,
         receiveShadow:typeof changes.receiveShadow==='boolean'?changes.receiveShadow:current.receiveShadow,
-        position:vector(changes.position,current.position),rotation:vector(changes.rotation,current.rotation),scale:vector(changes.scale,current.scale)};
+        position:vector(changes.position,current.position),rotation:vector(changes.rotation,current.rotation),scale:vector(changes.scale,current.scale),labels:validLabels(changes.labels)?changes.labels:current.labels||[],alertEffects:validAlertEffects(changes.alertEffects)?changes.alertEffects:current.alertEffects||[]};
       fs.writeFileSync(metaPath,JSON.stringify(updated,null,2));send(res,updated);return;
     }
     if(req.method==='DELETE'){
@@ -92,7 +96,7 @@ function register(middlewares:{use:(path:string, handler:(req:IncomingMessage,re
       const gltf=JSON.parse(jsonBuffer.toString('utf8')) as {asset?:{version?:string}};
       if(gltf.asset?.version!=='2.0')throw new Error('GLB asset must be glTF 2.0');
       const name=(fields.name||originalName.replace(/\.glb$/i,'')).trim().slice(0,120)||'Model';
-      const model:StoredModel={id,componentPath:'',componentName:`Model_${id.replace(/-/g,'')}`,modelUrl:`/models/${id}.glb`,name,assetId:(fields.assetId||'').slice(0,120),description:(fields.description||'').slice(0,1000),tags:(fields.tags||'').slice(0,300),size,visible:true,wireframe:false,castShadow:true,receiveShadow:true,position:[listModels(dir).length*3.5,0,0],rotation:[0,0,0],scale:[1,1,1]};
+      const model:StoredModel={id,componentPath:'',componentName:`Model_${id.replace(/-/g,'')}`,modelUrl:`/models/${id}.glb`,name,assetId:(fields.assetId||'').slice(0,120),description:(fields.description||'').slice(0,1000),tags:(fields.tags||'').slice(0,300),size,visible:true,wireframe:false,castShadow:true,receiveShadow:true,position:[listModels(dir).length*3.5,0,0],rotation:[0,0,0],scale:[1,1,1],labels:[],alertEffects:[]};
       fs.writeFileSync(path.join(dir,`${id}.json`),JSON.stringify(model,null,2));send(res,model);
     })().catch(error=>{fs.rmSync(glbPath,{force:true});fail(res,400,error instanceof Error?error.message:'Upload failed')})});
     req.pipe(bb);

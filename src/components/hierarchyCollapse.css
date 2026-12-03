@@ -1,0 +1,11 @@
+@media(min-width:901px){
+  .hierarchy-sidebar{transition:width .26s ease,box-shadow .26s ease;overflow:hidden}
+  .hierarchy-sidebar.hierarchy-collapsed{width:52px}
+  .hierarchy-sidebar.hierarchy-collapsed .hierarchy-header{padding:0 8px;justify-content:center}
+  .hierarchy-sidebar.hierarchy-collapsed .hierarchy-header>div{display:none}
+  .hierarchy-sidebar.hierarchy-collapsed .hierarchy-tools,.hierarchy-sidebar.hierarchy-collapsed .hierarchy-meta,.hierarchy-sidebar.hierarchy-collapsed .hierarchy-tree,.hierarchy-sidebar.hierarchy-collapsed .hierarchy-footer{display:none}
+}
+.hierarchy-collapse-toggle{width:30px;height:30px;display:grid;place-items:center;flex:none;border:1px solid var(--border);border-radius:7px;background:var(--surface-2);color:var(--muted);transition:color .18s ease,background .18s ease,transform .18s ease}
+.hierarchy-collapse-toggle:hover{color:var(--green);background:var(--green-soft)}
+@media(max-width:900px){.hierarchy-collapse-toggle{display:none}}
+@media(prefers-reduced-motion:reduce){.hierarchy-sidebar,.hierarchy-collapse-toggle{transition:none}}

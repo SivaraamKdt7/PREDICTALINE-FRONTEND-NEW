@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { byId, machines } from "../data";
 import { Spark } from "../components/ui";
+import { useTwinState, twinDisplayValue, twinSeverity } from '../api/twinState';
 
 type Props = {
   select: (id: string) => void;
@@ -90,6 +91,12 @@ const condition = [
     warn: false,
   },
 ];
+function MachineTwinState({assetId}:{assetId:string}){
+  const {state}=useTwinState(assetId,true,3000,'summary');
+  const severity=twinSeverity(state);
+  if(!state||!Object.keys(state).length)return null;
+  return <div className="ops-machine-twin"><small>LIVE TWIN STATE · {severity}</small>{Object.entries(state).slice(0,3).map(([key,value])=><span key={key}>{key}: <strong>{twinDisplayValue(value)}</strong></span>)}</div>;
+}
 export default function DashboardNew({ select, openAlerts, openAI }: Props) {
   const [filter, setFilter] = useState<"All" | "Healthy" | "At Risk">("All");
   const [range, setRange] = useState("Last 24 Hours");
@@ -216,6 +223,7 @@ export default function DashboardNew({ select, openAlerts, openAI }: Props) {
                         <b>{meta?.trend || "+0.4%"}</b>
                       </div>
                     </div>
+                    <MachineTwinState assetId={m.id}/>
                   </div>
                 </button>
               );

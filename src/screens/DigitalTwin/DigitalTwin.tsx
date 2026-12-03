@@ -18,6 +18,6 @@ export default function DigitalTwin({ selected, select, initialView='3D' }: Prop
       title="Digital Twin"
       description="Explore your plant hierarchy and the relationships between assets."
     />}
-    {view==='Graph' ? <TwinGraph selected={selected} select={select}/> : <Twin3D/>}
+    {view==='Graph' ? <TwinGraph selected={selected} select={select}/> : <Twin3D selectedAssetId={selected}/>}
   </div>;
 }
