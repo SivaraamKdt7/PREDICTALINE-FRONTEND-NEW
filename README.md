@@ -4,7 +4,7 @@ PredictaLine is an industrial asset monitoring and digital twin interface. This 
 
 ## Run locally
 
-Requirements: Node.js and npm, a running Application API, and a running Twin State API. MQTT over WebSocket is needed for the Health chart history.
+Requirements: Node.js and npm, a running Application API, and a running Twin State API. The ML API is needed for MLOps Operations. MQTT over WebSocket is needed for the Health chart history.
 
 ```sh
 npm ci
@@ -18,6 +18,7 @@ On Windows PowerShell, use `Copy-Item .env.example .env.local` instead of `cp`. 
 | --- | --- | --- |
 | `VITE_APPLICATION_API_BASE_URL` | `http://localhost:18081` | Asset hierarchy, asset models, and model migrations |
 | `VITE_TWIN_STATE_API_URL` | `http://localhost:18082` | Twin definitions, bindings, rules, state, alerts, and the derived `/ws` live connection |
+| `VITE_ML_API_URL` | `http://localhost:18080/api/v1` | MLOps pipeline, registry, and Data Lake operations |
 | `VITE_MQTT_WS_URL` | `ws://<frontend hostname>:19083/mqtt` | Direct telemetry stream used for Health chart history |
 
 The browser must be allowed to reach these services. Use HTTPS and matching `wss://` endpoints when serving the frontend over HTTPS. `VITE_` values are bundled into browser code, so do not put credentials in them.
@@ -28,6 +29,7 @@ The browser must be allowed to reach these services. Use HTTPS and matching `wss
 - **Asset Manage:** Create assets from model versions, map measurement MQTT topics, configure Twin State property rules, and enable prediction bindings for `anomaly_score`, `fault_class`, and `rul_estimate` when the numeric properties exist. A configured binding does not by itself mean a trained prediction model is available.
 - **Health:** Show current Twin State values and alerts. Health charts retain a direct MQTT subscription for recent telemetry history.
 - **Digital Twin:** Graph and 3D views use asset node UUIDs and the shared Twin State WebSocket cache. Link a 3D model to an asset, attach a value label to a selected mesh, and optionally assign that label an alert color and pulse. Alert effects apply to the linked mesh only.
+- **AI Center → MLOps Operations:** Inspect and trigger managed ingestion or training DAGs, pause or resume their schedules, follow run task states, inspect registered model versions, and browse ELT batches and object metadata. Airflow, MLflow, and storage credentials remain in the backend.
 
 Twin State uses one shared WebSocket connection per browser tab. REST snapshots provide initial data and a fallback when the WebSocket is unavailable. Asset and model definitions come from the backend; the frontend does not create its own property definitions.
 
